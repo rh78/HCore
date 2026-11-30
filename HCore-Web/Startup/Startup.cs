@@ -315,16 +315,7 @@ namespace HCore.Web.Startup
 
             var staticFileOptions = new StaticFileOptions
             {
-                OnPrepareResponse = context =>
-                {
-                    var cacheControlHeaderValue = new CacheControlHeaderValue()
-                    {
-                        Public = true,
-                        MaxAge = TimeSpan.FromDays(365)
-                    };
-
-                    context.Context.Response.GetTypedHeaders().CacheControl = cacheControlHeaderValue;
-                },
+                OnPrepareResponse = PrepareStaticFileResponse,
                 ContentTypeProvider = provider
             };
             
@@ -339,6 +330,17 @@ namespace HCore.Web.Startup
                     app.UseSpaStaticFiles(staticFileOptions);
                 }
             }
+        }
+
+        protected virtual void PrepareStaticFileResponse(StaticFileResponseContext context)
+        {
+            var cacheControlHeaderValue = new CacheControlHeaderValue()
+            {
+                Public = true,
+                MaxAge = TimeSpan.FromDays(365)
+            };
+
+            context.Context.Response.GetTypedHeaders().CacheControl = cacheControlHeaderValue;
         }
 
         protected virtual void ConfigureCsp(IApplicationBuilder app, IWebHostEnvironment env)
