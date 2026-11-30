@@ -149,3 +149,21 @@ hand one message to two hosts at once, and consumers assume a message runs on on
 - All database contexts are configured in the `UseSqlServer`/`UseNpgsql` lambdas
   of `DatabaseServiceCollectionExtensions.AddSqlDatabase`. A global interceptor would have to go
   into each of them.
+
+## CORS: any origin, no credentials
+
+`HCore-Tenants/Providers/Impl/CorsPolicyProviderImpl` (used with `Identity:Tenants:UseCors`) allows any origin, header
+and method, and **no credentials**. Any origin together with `Access-Control-Allow-Credentials: true` would let every
+web site send a logged-in user's cookies to the API.
+
+- That fits the APIs that authenticate by bearer token only: `PortalsAPI-B` and `CLAPI-C` (JWT schemes, no
+  `Identity:UseIdentity`, so no Identity cookie). A token in the `Authorization` header is not a CORS credential.
+- Their browser clients must **not** send `fetch(..., { credentials: 'include' })`. With `include` the browser
+  rejects every response without `Allow-Credentials: true`, also a bearer call. That is why the TypeScript clients
+  of PortalsAPI-B, PortalsAPI-FE and CLAPI-C no longer set it.
+- The cookie-authenticated apps, `CL-Portal` and `Portals-FE-Portal`, replace this provider with their own
+  `CorsPolicyProviderImpl` (exact origins plus `AllowCredentials()`). Keep it that way.
+- Rollout order for a change like this: first the frontends without `include`, then the APIs without
+  `AllowCredentials`. The other way round breaks every browser call of the old frontends.
+- Check the live result with `curl -i -H "Origin: https://<any-host>" <api-url>`: the origin is echoed in
+  `Access-Control-Allow-Origin`, and there is no `Access-Control-Allow-Credentials`.
