@@ -93,6 +93,12 @@ there is the widest-reaching change you can make in this workspace.
   **out of scope** for this configuration. Binary artifacts — don't try to edit them.
 - HCore is written as general-purpose infrastructure, not consumer-specific product code. Keep
   consumer-specific logic out of it; it belongs in `Core`, `Portals-Core` or `CL-Core`.
+- **Static files are cached for a year** (`Cache-Control: public, max-age=31536000`), from
+  `wwwroot` and the SPA root alike, and they are served before authentication, so they are public.
+  That only suits content-hashed file names. A consumer changes the header for its own paths by
+  overriding `Startup.PrepareStaticFileResponse`; CL-Portal does this for `/storybook`.
+- **HTML include files are read once at process start** (`HtmlTemplateFileIncludesProviderImpl`),
+  so a changed include needs a restart.
 
 ## AMQP on SQS: FIFO queues and message groups
 
