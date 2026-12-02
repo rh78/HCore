@@ -32,6 +32,13 @@ namespace HCore.Storage.Client.Impl
             _bucketName = AwsHelpers.GetBucketName(connectionInfoByKey);
         }
 
+        // for tests, which pass a fake S3 client
+        internal AwsStorageClientImpl(IAmazonS3 amazonS3, string bucketName)
+        {
+            _amazonS3 = amazonS3;
+            _bucketName = bucketName;
+        }
+
         public async Task DownloadToStreamAsync(string containerName, string fileName, Stream stream)
         {
             var fileKey = AwsHelpers.GetFileKey(containerName, fileName);
@@ -115,6 +122,14 @@ namespace HCore.Storage.Client.Impl
             {
                 foreach (var key in additionalHeaders.Keys)
                 {
+                    // the same as UploadFromStreamAsync, so a file uploaded in chunks gets the same caching rules
+                    if (string.Equals(key, "Cache-Control", StringComparison.OrdinalIgnoreCase))
+                    {
+                        initiateMultipartUploadRequest.Headers.CacheControl = additionalHeaders[key];
+
+                        continue;
+                    }
+
                     initiateMultipartUploadRequest.Metadata[key] = additionalHeaders[key];
                 }
             }
