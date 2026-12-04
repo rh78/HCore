@@ -1,0 +1,258 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Immutable;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using HCore.Identity.Models;
+using Microsoft.Extensions.Logging;
+using OpenIddict.Abstractions;
+using static OpenIddict.Abstractions.OpenIddictConstants;
+
+namespace HCore.Identity.Providers.Impl
+{
+    internal class DynamicClientRegistrationProviderImpl : IDynamicClientRegistrationProvider
+    {
+        private const string ClientIdPrefix = IdentityCoreConstants.DynamicClientIdPrefix;
+        private const string LastUsedAtProperty = "dcr_last_used_at";
+        private const string PublicClientAuthMethod = "none";
+        private const string DefaultClientName = "MCP client";
+        private const int MaxClientNameLength = 100;
+
+        // writing the timestamp on every token request would update the client on every access token refresh
+        private static readonly TimeSpan LastUsedAtUpdateInterval = TimeSpan.FromDays(1);
+
+        // twice the sliding refresh token lifetime, so only connections that expired anyway lose their client
+        private static readonly TimeSpan UnusedClientLifetime = TimeSpan.FromDays(30);
+
+        private static readonly string[] SupportedGrantTypes = [GrantTypes.AuthorizationCode, GrantTypes.RefreshToken];
+        private static readonly string[] SupportedResponseTypes = [ResponseTypes.Code];
+
+        private readonly IOpenIddictApplicationManager _applicationManager;
+        private readonly ILogger<DynamicClientRegistrationProviderImpl> _logger;
+
+        public DynamicClientRegistrationProviderImpl(IOpenIddictApplicationManager applicationManager, ILogger<DynamicClientRegistrationProviderImpl> logger)
+        {
+            _applicationManager = applicationManager;
+            _logger = logger;
+        }
+
+        public async Task<bool> IsAvailableAsync(CancellationToken cancellationToken = default)
+        {
+            var templateApplication = await FindTemplateApplicationAsync(cancellationToken).ConfigureAwait(false);
+
+            return templateApplication != null;
+        }
+
+        public async Task<ClientRegistrationResult> RegisterAsync(ClientRegistrationRequestModel request, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+
+            if (request.RedirectUris == null || request.RedirectUris.Length == 0)
+            {
+                return ClientRegistrationResult.Refused(ClientRegistrationErrorModel.InvalidRedirectUri, "At least one redirect URI is required");
+            }
+
+            var templateApplication = await FindTemplateApplicationAsync(cancellationToken).ConfigureAwait(false)
+                ?? throw new InvalidOperationException("Dynamic client registration is not available without the MCP client");
+
+            foreach (var redirectUri in request.RedirectUris)
+            {
+                if (!await IsAllowedRedirectUriAsync(templateApplication, redirectUri, cancellationToken).ConfigureAwait(false))
+                {
+                    return ClientRegistrationResult.Refused(ClientRegistrationErrorModel.InvalidRedirectUri, $"The redirect URI {redirectUri} is not allowed");
+                }
+            }
+
+            var grantTypes = request.GrantTypes is { Length: > 0 } ? request.GrantTypes : [GrantTypes.AuthorizationCode];
+
+            if (grantTypes.Except(SupportedGrantTypes).Any())
+            {
+                return ClientRegistrationResult.Refused(ClientRegistrationErrorModel.InvalidClientMetadata, "Only the grant types authorization_code and refresh_token are supported");
+            }
+
+            var responseTypes = request.ResponseTypes is { Length: > 0 } ? request.ResponseTypes : [ResponseTypes.Code];
+
+            if (responseTypes.Except(SupportedResponseTypes).Any())
+            {
+                return ClientRegistrationResult.Refused(ClientRegistrationErrorModel.InvalidClientMetadata, "Only the response type code is supported");
+            }
+
+            var now = DateTimeOffset.UtcNow;
+
+            await DeleteUnusedClientsAsync(now, cancellationToken).ConfigureAwait(false);
+
+            var clientName = GetClientName(request.ClientName);
+
+            var descriptor = await CreateDescriptorAsync(templateApplication, clientName, now, cancellationToken).ConfigureAwait(false);
+
+            await _applicationManager.CreateAsync(descriptor, cancellationToken).ConfigureAwait(false);
+
+            _logger.LogInformation("Registered the dynamic client {ClientId} ({ClientName})", descriptor.ClientId, clientName);
+
+            return ClientRegistrationResult.Registered(new ClientRegistrationResponseModel
+            {
+                ClientId = descriptor.ClientId,
+                ClientIdIssuedAt = now.ToUnixTimeSeconds(),
+                ClientName = clientName,
+                RedirectUris = request.RedirectUris,
+                GrantTypes = grantTypes,
+                ResponseTypes = responseTypes,
+                TokenEndpointAuthMethod = PublicClientAuthMethod
+            });
+        }
+
+        public async Task MarkUsedAsync(string clientId, CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrEmpty(clientId) || !clientId.StartsWith(ClientIdPrefix, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            var application = await _applicationManager.FindByClientIdAsync(clientId, cancellationToken).ConfigureAwait(false);
+
+            if (application == null)
+            {
+                return;
+            }
+
+            var now = DateTimeOffset.UtcNow;
+
+            var properties = await _applicationManager.GetPropertiesAsync(application, cancellationToken).ConfigureAwait(false);
+
+            var lastUsedAt = GetLastUsedAt(properties);
+
+            if (lastUsedAt != null && now - lastUsedAt < LastUsedAtUpdateInterval)
+            {
+                return;
+            }
+
+            var descriptor = new OpenIddictApplicationDescriptor();
+
+            await _applicationManager.PopulateAsync(descriptor, application, cancellationToken).ConfigureAwait(false);
+
+            descriptor.Properties[LastUsedAtProperty] = JsonSerializer.SerializeToElement(now);
+
+            try
+            {
+                await _applicationManager.UpdateAsync(application, descriptor, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OpenIddictExceptions.ConcurrencyException)
+            {
+                // a parallel token request of the same client has just written the timestamp
+            }
+        }
+
+        private Task<object> FindTemplateApplicationAsync(CancellationToken cancellationToken)
+        {
+            return _applicationManager.FindByClientIdAsync(IdentityCoreConstants.McpClientId, cancellationToken).AsTask();
+        }
+
+        /// <summary>
+        /// A URI the MCP client of the host accepts, matched the same way as at sign-in (wildcards, any loopback port).
+        /// </summary>
+        private async Task<bool> IsAllowedRedirectUriAsync(object templateApplication, string redirectUri, CancellationToken cancellationToken)
+        {
+            if (!Uri.TryCreate(redirectUri, UriKind.Absolute, out _))
+            {
+                return false;
+            }
+
+            return await _applicationManager.ValidateRedirectUriAsync(templateApplication, redirectUri, cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task<OpenIddictApplicationDescriptor> CreateDescriptorAsync(object templateApplication, string clientName, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            // an exact copy of the public MCP client of the host, including its redirect URIs, so a registered client
+            // can do nothing that the MCP client does not already allow
+            var descriptor = new OpenIddictApplicationDescriptor();
+
+            await _applicationManager.PopulateAsync(descriptor, templateApplication, cancellationToken).ConfigureAwait(false);
+
+            descriptor.ClientId = ClientIdPrefix + Guid.NewGuid().ToString("N");
+            descriptor.ClientSecret = null;
+            descriptor.ClientType = ClientTypes.Public;
+            descriptor.DisplayName = clientName;
+            descriptor.DisplayNames.Clear();
+
+            descriptor.Properties.Clear();
+            descriptor.Properties[LastUsedAtProperty] = JsonSerializer.SerializeToElement(now);
+
+            return descriptor;
+        }
+
+        private async Task DeleteUnusedClientsAsync(DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var unusedApplications = new List<object>();
+
+            // collected first, because deleting while the applications are read would interfere with the open query
+            await foreach (var application in _applicationManager.ListAsync(count: null, offset: null, cancellationToken).ConfigureAwait(false))
+            {
+                if (await IsUnusedDynamicClientAsync(application, now, cancellationToken).ConfigureAwait(false))
+                {
+                    unusedApplications.Add(application);
+                }
+            }
+
+            foreach (var unusedApplication in unusedApplications)
+            {
+                try
+                {
+                    await _applicationManager.DeleteAsync(unusedApplication, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OpenIddictExceptions.ConcurrencyException)
+                {
+                    // a parallel registration has deleted it already, or a token request has just marked it as used
+                }
+            }
+
+            if (unusedApplications.Count > 0)
+            {
+                _logger.LogInformation("Deleted {Count} dynamic clients unused for {Days} days", unusedApplications.Count, UnusedClientLifetime.TotalDays);
+            }
+        }
+
+        private async Task<bool> IsUnusedDynamicClientAsync(object application, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var clientId = await _applicationManager.GetClientIdAsync(application, cancellationToken).ConfigureAwait(false);
+
+            if (clientId == null || !clientId.StartsWith(ClientIdPrefix, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var properties = await _applicationManager.GetPropertiesAsync(application, cancellationToken).ConfigureAwait(false);
+
+            // without the timestamp this is not a client this provider registered, so it is never deleted
+            var lastUsedAt = GetLastUsedAt(properties);
+
+            return lastUsedAt != null && now - lastUsedAt > UnusedClientLifetime;
+        }
+
+        private static DateTimeOffset? GetLastUsedAt(ImmutableDictionary<string, JsonElement> properties)
+        {
+            if (properties == null ||
+                !properties.TryGetValue(LastUsedAtProperty, out var lastUsedAtElement) ||
+                lastUsedAtElement.ValueKind != JsonValueKind.String ||
+                !lastUsedAtElement.TryGetDateTimeOffset(out var lastUsedAt))
+            {
+                return null;
+            }
+
+            return lastUsedAt;
+        }
+
+        private static string GetClientName(string requestedClientName)
+        {
+            var clientName = requestedClientName?.Trim();
+
+            if (string.IsNullOrEmpty(clientName))
+            {
+                return DefaultClientName;
+            }
+
+            return clientName.Length > MaxClientNameLength ? clientName[..MaxClientNameLength] : clientName;
+        }
+    }
+}

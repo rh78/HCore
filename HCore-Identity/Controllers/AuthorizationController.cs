@@ -449,7 +449,7 @@ namespace HCore.Identity.Controllers
 
             if (isAdcuClaimValues != null && isAdcuClaimValues.Any())
             {
-                identity.SetClaims("is_adcu", apiDocsClaimValues.ToImmutableArray());
+                identity.SetClaims("is_adcu", isAdcuClaimValues.ToImmutableArray());
             }
 
             return new HandleAuthorizationCodeGrantResult(claimsPrincipal);

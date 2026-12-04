@@ -1,0 +1,133 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace HCore.Identity.Internal
+{
+    internal enum RedirectUriMatch
+    {
+        None,
+
+        /// <summary>
+        /// Matched only as a plain text prefix: the request extends the host or carries a user info, so it may point to another host.
+        /// </summary>
+        LegacyPrefix,
+
+        /// <summary>
+        /// Matched with a path or a port after the stored URI.
+        /// </summary>
+        Boundary,
+
+        Exact
+    }
+
+    internal readonly record struct RedirectUriDecision(bool Accepted, string Outcome);
+
+    /// <summary>
+    /// Matches a requested redirect URI against the stored ones. A stored URI may contain WILDCARD, which matches letters,
+    /// digits and dashes, and port 0, which matches any port.
+    /// </summary>
+    internal static class RedirectUriMatcher
+    {
+        internal const string RejectedOutcome = "rejected";
+        internal const string WouldFailStrictOutcome = "would_fail_strict";
+
+        private const string WildcardPlaceholder = "WILDCARD";
+        private const string WildcardPattern = @"[a-zA-Z0-9\-]*";
+        private const string AnyPortPlaceholder = ":0/";
+        private const string AnyPortPattern = ":[0-9]{1,5}/";
+
+        // after a stored URI that does not end with a slash only a path, a port or the end may follow, never more of a host
+        private const string BoundaryPattern = "(?=$|[/:])";
+
+        private static readonly string[] LoopbackHosts = ["localhost", "127.0.0.1", "[::1]"];
+
+        /// <summary>
+        /// A strict client needs an exact match, except on loopback, where a code can only reach the user's own machine.
+        /// The outcome names the requests that the previous prefix matching handled differently, or that a strict check
+        /// would refuse, and is null otherwise.
+        /// </summary>
+        internal static RedirectUriDecision Decide(string requestedUri, IEnumerable<string> allowedUris, bool strict)
+        {
+            var uri = new Uri(requestedUri);
+
+            var match = Match(uri, allowedUris);
+
+            var requiresExactMatch = strict && !IsLoopback(uri);
+
+            var accepted = requiresExactMatch ? match == RedirectUriMatch.Exact : match >= RedirectUriMatch.Boundary;
+
+            if (!accepted)
+            {
+                return new RedirectUriDecision(false, match == RedirectUriMatch.None ? null : RejectedOutcome);
+            }
+
+            return new RedirectUriDecision(true, match == RedirectUriMatch.Exact ? null : WouldFailStrictOutcome);
+        }
+
+        internal static RedirectUriMatch Match(Uri uri, IEnumerable<string> allowedUris)
+        {
+            var requestedUri = uri.GetLeftPart(UriPartial.Path);
+            var hasUserInfo = !string.IsNullOrEmpty(uri.UserInfo);
+
+            return allowedUris
+                .Select(allowedUri => MatchOne(requestedUri, allowedUri, hasUserInfo))
+                .DefaultIfEmpty(RedirectUriMatch.None)
+                .Max();
+        }
+
+        private static RedirectUriMatch MatchOne(string requestedUri, string allowedUri, bool hasUserInfo)
+        {
+            if (string.IsNullOrEmpty(allowedUri))
+            {
+                return RedirectUriMatch.None;
+            }
+
+            var pattern = "^" + ToPattern(allowedUri);
+
+            if (!IsMatch(requestedUri, pattern))
+            {
+                return RedirectUriMatch.None;
+            }
+
+            if (hasUserInfo ||
+                (!allowedUri.EndsWith('/') && !IsMatch(requestedUri, pattern + BoundaryPattern)))
+            {
+                return RedirectUriMatch.LegacyPrefix;
+            }
+
+            // a stored URI without a path stands for its root path
+            var exactPattern = pattern + (HasPath(allowedUri) ? "$" : "/?$");
+
+            return IsMatch(requestedUri, exactPattern) ? RedirectUriMatch.Exact : RedirectUriMatch.Boundary;
+        }
+
+        private static string ToPattern(string allowedUri)
+        {
+            return Regex.Escape(allowedUri)
+                .Replace(WildcardPlaceholder, WildcardPattern)
+                .Replace(AnyPortPlaceholder, AnyPortPattern);
+        }
+
+        private static bool IsMatch(string requestedUri, string pattern)
+        {
+            return Regex.IsMatch(requestedUri, pattern, RegexOptions.IgnoreCase);
+        }
+
+        private static bool HasPath(string allowedUri)
+        {
+            var schemeSeparatorIndex = allowedUri.IndexOf("://", StringComparison.Ordinal);
+
+            var authorityStartIndex = schemeSeparatorIndex < 0 ? 0 : schemeSeparatorIndex + 3;
+
+            return allowedUri.IndexOf('/', authorityStartIndex) >= 0;
+        }
+
+        private static bool IsLoopback(Uri uri)
+        {
+            return string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
+                LoopbackHosts.Contains(uri.Host, StringComparer.OrdinalIgnoreCase);
+        }
+    }
+}

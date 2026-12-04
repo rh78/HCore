@@ -10,6 +10,7 @@ namespace HCore.Identity.Database.SqlServer
         public DbSet<DataProtectionKeyModel> DataProtectionKeys { get; set; }
         public DbSet<UserDeletedModel> UsersDeleted { get; set; }
         public DbSet<WhitelistEmailAddressModel> WhitelistEmailAddresses { get; set; }
+        public DbSet<RedirectUriCheckModel> RedirectUriChecks { get; set; }
 
         public SqlServerIdentityDbContext(DbContextOptions<SqlServerIdentityDbContext> options)
             : base(options)
@@ -37,6 +38,9 @@ namespace HCore.Identity.Database.SqlServer
             modelBuilder.Entity<UserModel>()
                 .HasIndex(entity => new { entity.DeveloperUuid, entity.TenantUuid, entity.Pin })
                 .IsUnique();
+
+            modelBuilder.Entity<RedirectUriCheckModel>()
+                .HasIndex(entity => new { entity.ClientId, entity.Outcome });
 
             modelBuilder.UseOpenIddict();
         }
