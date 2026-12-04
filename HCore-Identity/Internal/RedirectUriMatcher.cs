@@ -30,7 +30,16 @@ namespace HCore.Identity.Internal
     /// </summary>
     internal static class RedirectUriMatcher
     {
+        /// <summary>
+        /// Matches none of the stored URIs. Recorded so that a legitimate URI can be added to the client.
+        /// </summary>
+        internal const string NotAllowedOutcome = "not_allowed";
+
+        /// <summary>
+        /// Refused although the previous prefix matching accepted it: an attack, or a client this matching breaks.
+        /// </summary>
         internal const string RejectedOutcome = "rejected";
+
         internal const string WouldFailStrictOutcome = "would_fail_strict";
 
         private const string WildcardPlaceholder = "WILDCARD";
@@ -45,8 +54,7 @@ namespace HCore.Identity.Internal
 
         /// <summary>
         /// A strict client needs an exact match, except on loopback, where a code can only reach the user's own machine.
-        /// The outcome names the requests that the previous prefix matching handled differently, or that a strict check
-        /// would refuse, and is null otherwise.
+        /// The outcome names every refused URI and every accepted one that a strict check would refuse, and is null otherwise.
         /// </summary>
         internal static RedirectUriDecision Decide(string requestedUri, IEnumerable<string> allowedUris, bool strict)
         {
@@ -60,7 +68,7 @@ namespace HCore.Identity.Internal
 
             if (!accepted)
             {
-                return new RedirectUriDecision(false, match == RedirectUriMatch.None ? null : RejectedOutcome);
+                return new RedirectUriDecision(false, match == RedirectUriMatch.None ? NotAllowedOutcome : RejectedOutcome);
             }
 
             return new RedirectUriDecision(true, match == RedirectUriMatch.Exact ? null : WouldFailStrictOutcome);

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using HCore.Identity.Database.SqlServer.Models.Impl;
 using HCore.Identity.Internal;
 using HCore.Identity.Models;
 using Microsoft.Extensions.Logging;
@@ -32,11 +33,13 @@ namespace HCore.Identity.Providers.Impl
         private static readonly string[] SupportedResponseTypes = [ResponseTypes.Code];
 
         private readonly IOpenIddictApplicationManager _applicationManager;
+        private readonly IRedirectUriCheckRecorder _redirectUriCheckRecorder;
         private readonly ILogger<DynamicClientRegistrationProviderImpl> _logger;
 
-        public DynamicClientRegistrationProviderImpl(IOpenIddictApplicationManager applicationManager, ILogger<DynamicClientRegistrationProviderImpl> logger)
+        public DynamicClientRegistrationProviderImpl(IOpenIddictApplicationManager applicationManager, IRedirectUriCheckRecorder redirectUriCheckRecorder, ILogger<DynamicClientRegistrationProviderImpl> logger)
         {
             _applicationManager = applicationManager;
+            _redirectUriCheckRecorder = redirectUriCheckRecorder;
             _logger = logger;
         }
 
@@ -63,8 +66,13 @@ namespace HCore.Identity.Providers.Impl
 
             foreach (var redirectUri in request.RedirectUris)
             {
-                if (!IsAllowedRedirectUri(templateRedirectUris, redirectUri))
+                var refusalOutcome = GetRefusalOutcome(templateRedirectUris, redirectUri);
+
+                if (refusalOutcome != null)
                 {
+                    // recorded under the MCP client, whose redirect URIs a new MCP client would need
+                    await _redirectUriCheckRecorder.RecordAsync(IdentityCoreConstants.McpClientId, redirectUri, RedirectUriCheckModel.RegistrationKind, refusalOutcome, cancellationToken).ConfigureAwait(false);
+
                     return ClientRegistrationResult.Refused(ClientRegistrationErrorModel.InvalidRedirectUri, $"The redirect URI {redirectUri} is not allowed");
                 }
             }
@@ -164,17 +172,18 @@ namespace HCore.Identity.Providers.Impl
         }
 
         /// <summary>
-        /// A URI the MCP client of the host accepts, matched the same way as at sign-in. The matcher is called directly,
-        /// so refused registrations do not end up in the redirect URI checks of the MCP client.
+        /// Null for a URI the MCP client of the host accepts, matched the same way as at sign-in, otherwise why it is refused.
         /// </summary>
-        private static bool IsAllowedRedirectUri(ImmutableArray<string> templateRedirectUris, string redirectUri)
+        private static string GetRefusalOutcome(ImmutableArray<string> templateRedirectUris, string redirectUri)
         {
             if (!Uri.TryCreate(redirectUri, UriKind.Absolute, out _))
             {
-                return false;
+                return RedirectUriMatcher.NotAllowedOutcome;
             }
 
-            return RedirectUriMatcher.Decide(redirectUri, templateRedirectUris, strict: true).Accepted;
+            var decision = RedirectUriMatcher.Decide(redirectUri, templateRedirectUris, strict: true);
+
+            return decision.Accepted ? null : decision.Outcome;
         }
 
         private async Task<OpenIddictApplicationDescriptor> CreateDescriptorAsync(object templateApplication, string clientName, DateTimeOffset now, CancellationToken cancellationToken)

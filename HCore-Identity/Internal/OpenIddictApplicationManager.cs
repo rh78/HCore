@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using HCore.Identity.Database.SqlServer.Models.Impl;
 using HCore.Identity.Providers;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -16,9 +17,6 @@ namespace HCore.Identity.Internal
 {
     public class OpenIddictApplicationManager<TApplication> : OpenIddict.Core.OpenIddictApplicationManager<TApplication> where TApplication : OpenIddictEntityFrameworkCoreApplication
     {
-        private const string RedirectUriKind = "redirect";
-        private const string PostLogoutRedirectUriKind = "post_logout";
-
         private readonly IRedirectUriCheckRecorder _redirectUriCheckRecorder;
 
         public OpenIddictApplicationManager(IOpenIddictApplicationCache<TApplication> cache, ILogger<OpenIddictApplicationManager<TApplication>> logger, IOptionsMonitor<OpenIddictCoreOptions> options, IOpenIddictApplicationStore<TApplication> store, IRedirectUriCheckRecorder redirectUriCheckRecorder)
@@ -92,7 +90,7 @@ namespace HCore.Identity.Internal
 
             var candidates = await Store.GetRedirectUrisAsync(application, cancellationToken).ConfigureAwait(false);
 
-            return await IsAllowedUriAsync(application, uri, candidates, RedirectUriKind, cancellationToken).ConfigureAwait(false);
+            return await IsAllowedUriAsync(application, uri, candidates, RedirectUriCheckModel.RedirectKind, cancellationToken).ConfigureAwait(false);
         }
 
         public override async ValueTask<bool> ValidatePostLogoutRedirectUriAsync(TApplication application,
@@ -103,7 +101,7 @@ namespace HCore.Identity.Internal
 
             var candidates = await Store.GetPostLogoutRedirectUrisAsync(application, cancellationToken).ConfigureAwait(false);
 
-            return await IsAllowedUriAsync(application, uri, candidates, PostLogoutRedirectUriKind, cancellationToken).ConfigureAwait(false);
+            return await IsAllowedUriAsync(application, uri, candidates, RedirectUriCheckModel.PostLogoutRedirectKind, cancellationToken).ConfigureAwait(false);
         }
 
         private async Task<bool> IsAllowedUriAsync(TApplication application, string uri, ICollection<string> candidates, string kind, CancellationToken cancellationToken)

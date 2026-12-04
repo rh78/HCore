@@ -46,11 +46,11 @@ namespace HCore.Test.Identity
         [Theory]
         [InlineData("https://evil.example/signin-oidc", "https://WILDCARD.smint.io/signin-oidc")]
         [InlineData("https://customer.smint.io.evil.example/signin-oidc", "https://WILDCARD.smint.io/signin-oidc")]
-        public void Decide_ShouldReject_WithoutRecording_AnUriThatNeverMatched(string requestedUri, string allowedUri)
+        public void Decide_ShouldReject_AsNotAllowed_AnUriThatNeverMatched(string requestedUri, string allowedUri)
         {
             var decision = RedirectUriMatcher.Decide(requestedUri, [allowedUri], strict: false);
 
-            decision.Should().Be(new RedirectUriDecision(false, null));
+            decision.Should().Be(new RedirectUriDecision(false, RedirectUriMatcher.NotAllowedOutcome));
         }
 
         [Theory]

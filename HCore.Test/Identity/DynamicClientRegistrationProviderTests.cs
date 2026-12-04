@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using FluentAssertions;
 using HCore.Identity;
 using HCore.Identity.Models;
+using HCore.Identity.Providers;
 using HCore.Identity.Providers.Impl;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -37,6 +38,7 @@ namespace HCore.Test.Identity
         private readonly List<OpenIddictApplicationDescriptor> _updatedDescriptors = new();
 
         private readonly Mock<IOpenIddictApplicationManager> _applicationManager = new();
+        private readonly Mock<IRedirectUriCheckRecorder> _redirectUriCheckRecorder = new();
 
         private readonly DynamicClientRegistrationProviderImpl _provider;
 
@@ -102,7 +104,7 @@ namespace HCore.Test.Identity
                     return ValueTask.CompletedTask;
                 });
 
-            _provider = new DynamicClientRegistrationProviderImpl(_applicationManager.Object, NullLogger<DynamicClientRegistrationProviderImpl>.Instance);
+            _provider = new DynamicClientRegistrationProviderImpl(_applicationManager.Object, _redirectUriCheckRecorder.Object, NullLogger<DynamicClientRegistrationProviderImpl>.Instance);
         }
 
         [Fact]
@@ -113,6 +115,16 @@ namespace HCore.Test.Identity
             result.Error.Should().NotBeNull();
             result.Error.Error.Should().Be(ClientRegistrationErrorModel.InvalidRedirectUri);
             _createdDescriptors.Should().BeEmpty();
+
+            _redirectUriCheckRecorder.Verify(recorder => recorder.RecordAsync(IdentityCoreConstants.McpClientId, ForeignRedirectUri, "registration", "not_allowed", It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task RegisterAsync_ShouldNotRecord_AnAllowedRedirectUri()
+        {
+            await _provider.RegisterAsync(CreateRequest(ClaudeCallbackUri));
+
+            _redirectUriCheckRecorder.VerifyNoOtherCalls();
         }
 
         [Fact]
