@@ -715,19 +715,6 @@ namespace Microsoft.Extensions.DependencyInjection
 
                         handler.SetOrder(GenerateIdentityModelToken.Descriptor.Order - 1);
                     });
-
-                    options.AddEventHandler<HandleConfigurationRequestContext>(handler =>
-                    {
-                        handler.UseSingletonHandler<ClientRegistrationMetadataHandler>();
-
-                        // runs after OpenIddict has attached the token endpoint and the client authentication methods
-                        handler.SetOrder(OpenIddict.Server.OpenIddictServerHandlers.Discovery.AttachAdditionalMetadata.Descriptor.Order + 1_000);
-                    });
-
-                    options.AddEventHandler<ProcessSignInContext>(handler =>
-                    {
-                        handler.UseSingletonHandler<DynamicClientLastUsedHandler>();
-                    });
                 });
 
             var openIddictApplicationManagerDescriptor = new ServiceDescriptor(typeof(OpenIddict.Core.OpenIddictApplicationManager<>), typeof(HCore.Identity.Internal.OpenIddictApplicationManager<>), ServiceLifetime.Scoped);
@@ -822,8 +809,7 @@ namespace Microsoft.Extensions.DependencyInjection
 
             services.AddSingleton<IOpenIddictContextProvider, OpenIddictContextProviderImpl>();
 
-            services.AddScoped<IDynamicClientRegistrationProvider, DynamicClientRegistrationProviderImpl>();
-            services.AddScoped<IRedirectUriCheckRecorder, RedirectUriCheckRecorderImpl>();
+            services.AddDynamicClientRegistration();
         }
 
         private static X509Certificate2 GetSigningKeyCertificate(IConfiguration configuration)
