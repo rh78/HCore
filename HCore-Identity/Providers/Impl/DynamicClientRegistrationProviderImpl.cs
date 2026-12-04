@@ -64,11 +64,17 @@ namespace HCore.Identity.Providers.Impl
 
             var templateRedirectUris = await _applicationManager.GetRedirectUrisAsync(templateApplication, cancellationToken).ConfigureAwait(false);
 
+            var storedRedirectUris = new HashSet<string>(StringComparer.Ordinal);
+
             foreach (var redirectUri in request.RedirectUris)
             {
                 var refusalOutcome = GetRefusalOutcome(templateRedirectUris, redirectUri);
 
-                if (refusalOutcome != null)
+                if (refusalOutcome == null)
+                {
+                    storedRedirectUris.UnionWith(RedirectUriMatcher.FindAcceptingUris(redirectUri, templateRedirectUris, strict: true));
+                }
+                else
                 {
                     // recorded under the MCP client, whose redirect URIs a new MCP client would need
                     await _redirectUriCheckRecorder.RecordAsync(IdentityCoreConstants.McpClientId, redirectUri, RedirectUriCheckModel.RegistrationKind, refusalOutcome, cancellationToken).ConfigureAwait(false);
@@ -97,7 +103,7 @@ namespace HCore.Identity.Providers.Impl
 
             var clientName = GetClientName(request.ClientName);
 
-            var descriptor = await CreateDescriptorAsync(templateApplication, clientName, now, cancellationToken).ConfigureAwait(false);
+            var descriptor = await CreateDescriptorAsync(templateApplication, clientName, storedRedirectUris, now, cancellationToken).ConfigureAwait(false);
 
             await _applicationManager.CreateAsync(descriptor, cancellationToken).ConfigureAwait(false);
 
@@ -186,10 +192,13 @@ namespace HCore.Identity.Providers.Impl
             return decision.Accepted ? null : decision.Outcome;
         }
 
-        private async Task<OpenIddictApplicationDescriptor> CreateDescriptorAsync(object templateApplication, string clientName, DateTimeOffset now, CancellationToken cancellationToken)
+        /// <summary>
+        /// A copy of the public MCP client of the host, so a registered client can do nothing the MCP client does not
+        /// already allow. Of its redirect URIs only the ones the registration asked for are kept, as stored, so wildcards
+        /// and the any-port loopback entries still cover the changing values of the client.
+        /// </summary>
+        private async Task<OpenIddictApplicationDescriptor> CreateDescriptorAsync(object templateApplication, string clientName, IEnumerable<string> storedRedirectUris, DateTimeOffset now, CancellationToken cancellationToken)
         {
-            // an exact copy of the public MCP client of the host, including its redirect URIs, so a registered client
-            // can do nothing that the MCP client does not already allow
             var descriptor = new OpenIddictApplicationDescriptor();
 
             await _applicationManager.PopulateAsync(descriptor, templateApplication, cancellationToken).ConfigureAwait(false);
@@ -199,6 +208,13 @@ namespace HCore.Identity.Providers.Impl
             descriptor.ClientType = ClientTypes.Public;
             descriptor.DisplayName = clientName;
             descriptor.DisplayNames.Clear();
+
+            descriptor.RedirectUris.Clear();
+
+            foreach (var storedRedirectUri in storedRedirectUris)
+            {
+                descriptor.RedirectUris.Add(new Uri(storedRedirectUri));
+            }
 
             descriptor.Properties.Clear();
             descriptor.Properties[LastUsedAtProperty] = JsonSerializer.SerializeToElement(now);

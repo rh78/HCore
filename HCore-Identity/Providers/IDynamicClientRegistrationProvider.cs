@@ -6,7 +6,7 @@ namespace HCore.Identity.Providers
 {
     /// <summary>
     /// Dynamic client registration (RFC 7591) for MCP clients such as Claude. A registered client is a copy of the host's
-    /// MCP client, permissions and redirect URIs included, so registration is only available where that client exists.
+    /// MCP client, limited to the redirect URIs it asked for, so registration is only available where that client exists.
     /// </summary>
     public interface IDynamicClientRegistrationProvider
     {

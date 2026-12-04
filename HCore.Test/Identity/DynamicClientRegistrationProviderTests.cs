@@ -24,10 +24,11 @@ namespace HCore.Test.Identity
         private const string LastUsedAtProperty = "dcr_last_used_at";
         private const string ClaudeCallbackUri = "https://claude.ai/api/mcp/auth_callback";
         private const string LoopbackPattern = "http://localhost:0/callback";
+        private const string ChatGptPattern = "https://chatgpt.com/connector/oauth/WILDCARD";
         private const string ForeignRedirectUri = "https://attacker.example.com/callback";
         private const string FullScopePermission = "scp:smintio.full";
 
-        private static readonly ImmutableArray<string> TemplateRedirectUris = [ClaudeCallbackUri, LoopbackPattern];
+        private static readonly ImmutableArray<string> TemplateRedirectUris = [ClaudeCallbackUri, LoopbackPattern, ChatGptPattern];
 
         private readonly object _templateApplication;
         private readonly Dictionary<object, string> _clientIds = new();
@@ -155,8 +156,20 @@ namespace HCore.Test.Identity
             descriptor.ClientSecret.Should().BeNull();
             descriptor.DisplayName.Should().Be("Claude");
             descriptor.Permissions.Should().Contain(FullScopePermission);
-            descriptor.RedirectUris.Select(uri => uri.OriginalString).Should().BeEquivalentTo([ClaudeCallbackUri, LoopbackPattern]);
             descriptor.Properties.Should().ContainKey(LastUsedAtProperty);
+        }
+
+        [Theory]
+        [InlineData(ClaudeCallbackUri, ClaudeCallbackUri)]
+        [InlineData("http://localhost:51234/callback", LoopbackPattern)]
+        [InlineData("https://chatgpt.com/connector/oauth/abc-123", ChatGptPattern)]
+        public async Task RegisterAsync_ShouldStore_OnlyTheMcpClientEntryTheRequestedUriMatched(string requestedUri, string expectedStoredUri)
+        {
+            await _provider.RegisterAsync(CreateRequest(requestedUri));
+
+            var descriptor = _createdDescriptors.Should().ContainSingle().Subject;
+
+            descriptor.RedirectUris.Select(uri => uri.OriginalString).Should().BeEquivalentTo([expectedStoredUri]);
         }
 
         [Fact]

@@ -80,6 +80,21 @@ namespace HCore.Test.Identity
         }
 
         [Fact]
+        public void FindAcceptingUris_ShouldReturn_OnlyTheEntriesThatAcceptTheUriOnTheirOwn()
+        {
+            string[] allowedUris =
+            [
+                "https://claude.ai/api/mcp/auth_callback",
+                "http://localhost:0/",
+                "http://localhost:0/callback",
+                "https://chatgpt.com/connector/oauth/WILDCARD"
+            ];
+
+            RedirectUriMatcher.FindAcceptingUris("http://localhost:51234/callback", allowedUris, strict: true)
+                .Should().BeEquivalentTo(["http://localhost:0/", "http://localhost:0/callback"]);
+        }
+
+        [Fact]
         public void Decide_ShouldAccept_AnyLoopbackPath_ForAStrictClient()
         {
             var decision = RedirectUriMatcher.Decide("http://localhost:51234/oauth2callback", ["http://localhost:0/"], strict: true);

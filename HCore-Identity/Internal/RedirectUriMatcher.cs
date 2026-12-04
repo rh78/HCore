@@ -74,6 +74,16 @@ namespace HCore.Identity.Internal
             return new RedirectUriDecision(true, match == RedirectUriMatch.Exact ? null : WouldFailStrictOutcome);
         }
 
+        /// <summary>
+        /// The stored URIs that each accept the requested one on their own, with their wildcards and ports kept.
+        /// </summary>
+        internal static IReadOnlyList<string> FindAcceptingUris(string requestedUri, IEnumerable<string> allowedUris, bool strict)
+        {
+            return allowedUris
+                .Where(allowedUri => Decide(requestedUri, [allowedUri], strict).Accepted)
+                .ToList();
+        }
+
         internal static RedirectUriMatch Match(Uri uri, IEnumerable<string> allowedUris)
         {
             var requestedUri = uri.GetLeftPart(UriPartial.Path);
