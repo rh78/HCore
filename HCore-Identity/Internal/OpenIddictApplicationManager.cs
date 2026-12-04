@@ -1,12 +1,12 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
-using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using HCore.Identity.Database.SqlServer.Models.Impl;
+using HCore.Identity.Providers;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenIddict.Abstractions;
@@ -17,9 +17,12 @@ namespace HCore.Identity.Internal
 {
     public class OpenIddictApplicationManager<TApplication> : OpenIddict.Core.OpenIddictApplicationManager<TApplication> where TApplication : OpenIddictEntityFrameworkCoreApplication
     {
-        public OpenIddictApplicationManager(IOpenIddictApplicationCache<TApplication> cache, ILogger<OpenIddictApplicationManager<TApplication>> logger, IOptionsMonitor<OpenIddictCoreOptions> options, IOpenIddictApplicationStore<TApplication> store)
+        private readonly IRedirectUriCheckRecorder _redirectUriCheckRecorder;
+
+        public OpenIddictApplicationManager(IOpenIddictApplicationCache<TApplication> cache, ILogger<OpenIddictApplicationManager<TApplication>> logger, IOptionsMonitor<OpenIddictCoreOptions> options, IOpenIddictApplicationStore<TApplication> store, IRedirectUriCheckRecorder redirectUriCheckRecorder)
             : base(cache, logger, options, store)
         {
+            _redirectUriCheckRecorder = redirectUriCheckRecorder;
         }
 
         protected override ValueTask<string> ObfuscateClientSecretAsync(string secret, CancellationToken cancellationToken = default)
@@ -87,12 +90,7 @@ namespace HCore.Identity.Internal
 
             var candidates = await Store.GetRedirectUrisAsync(application, cancellationToken).ConfigureAwait(false);
 
-            if (IsUriMatch(uri, candidates))
-            {
-                return true;
-            }
-
-            return false;
+            return await IsAllowedUriAsync(application, uri, candidates, RedirectUriCheckModel.RedirectKind, cancellationToken).ConfigureAwait(false);
         }
 
         public override async ValueTask<bool> ValidatePostLogoutRedirectUriAsync(TApplication application,
@@ -103,42 +101,28 @@ namespace HCore.Identity.Internal
 
             var candidates = await Store.GetPostLogoutRedirectUrisAsync(application, cancellationToken).ConfigureAwait(false);
 
-            if (IsUriMatch(uri, candidates))
-            {
-                return true;
-            }
-
-            return false;
+            return await IsAllowedUriAsync(application, uri, candidates, RedirectUriCheckModel.PostLogoutRedirectKind, cancellationToken).ConfigureAwait(false);
         }
 
-        private const string WildcardCharacter = @"[a-zA-Z0-9\-]";
-
-        private const string WildcardPortPattern = ":[0-9]{1,5}/";
-
-        private bool IsUriMatch(string requestedUri, ICollection<string> allowedUris)
+        private async Task<bool> IsAllowedUriAsync(TApplication application, string uri, ICollection<string> candidates, string kind, CancellationToken cancellationToken)
         {
-            var uri = new Uri(requestedUri);
-            
-            requestedUri = uri.GetLeftPart(UriPartial.Path);
+            var clientId = await Store.GetClientIdAsync(application, cancellationToken).ConfigureAwait(false);
 
-            var rules = allowedUris.Select(ConvertToRegex).ToList();
+            var decision = RedirectUriMatcher.Decide(uri, candidates, IsStrictClient(clientId));
 
-            var matchingRuleFound = rules.Any(r => Regex.IsMatch(requestedUri, r, RegexOptions.IgnoreCase));
-            return matchingRuleFound;
-        }
-
-        private static string ConvertToRegex(string rule)
-        {
-            if (rule == null)
+            if (decision.Outcome != null)
             {
-                throw new ArgumentNullException(nameof(rule));
+                await _redirectUriCheckRecorder.RecordAsync(clientId, uri, kind, decision.Outcome, cancellationToken).ConfigureAwait(false);
             }
 
-            var regex = Regex.Escape($"{rule}")
-                .Replace(@"WILDCARD", WildcardCharacter + "*")
-                .Replace(":0/", WildcardPortPattern);
+            return decision.Accepted;
+        }
 
-            return $"^{regex}";
+        // the MCP clients are new, so they get exact matching right away
+        private static bool IsStrictClient(string clientId)
+        {
+            return string.Equals(clientId, IdentityCoreConstants.McpClientId, StringComparison.Ordinal) ||
+                (clientId != null && clientId.StartsWith(IdentityCoreConstants.DynamicClientIdPrefix, StringComparison.Ordinal));
         }
     }
 }
