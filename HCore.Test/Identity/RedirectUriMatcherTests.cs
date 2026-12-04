@@ -21,6 +21,8 @@ namespace HCore.Test.Identity
         [InlineData("https://dm-assets.dm-drogeriemarkt.com/oauth/callback", "https://dm-assets.dm-drogeriemarkt.com", WouldFailStrict)]
         [InlineData("http://ci.cyangate.com:812/otmm/callback", "http://ci.cyangate.com:812/otmm/", WouldFailStrict)]
         [InlineData("https://customer.smint.io/signout-callback-oidc", "https://WILDCARD.smint.io/", WouldFailStrict)]
+        [InlineData("https://customer.smint.io/signin-oidc?state=1", "https://WILDCARD.smint.io/signin-oidc", WouldFailStrict)]
+        [InlineData("https://customer.smint.io/Signin-Oidc", "https://WILDCARD.smint.io/signin-oidc", WouldFailStrict)]
         public void Decide_ShouldAccept_TheUrisOfTheExistingClients(string requestedUri, string allowedUri, string expectedOutcome)
         {
             var decision = RedirectUriMatcher.Decide(requestedUri, [allowedUri], strict: false);
@@ -68,6 +70,8 @@ namespace HCore.Test.Identity
         [InlineData("https://claude.ai/api/mcp/auth_callback/evil", "https://claude.ai/api/mcp/auth_callback")]
         [InlineData("https://claude.ai/api/mcp/auth_callback-evil", "https://claude.ai/api/mcp/auth_callback")]
         [InlineData("https://chatgpt.com/connector/oauth/abc/evil", "https://chatgpt.com/connector/oauth/WILDCARD")]
+        [InlineData("https://claude.ai/api/mcp/auth_callback?next=https://evil.example", "https://claude.ai/api/mcp/auth_callback")]
+        [InlineData("https://claude.ai/API/MCP/AUTH_CALLBACK", "https://claude.ai/api/mcp/auth_callback")]
         public void Decide_ShouldReject_AnythingButAnExactUri_ForAStrictClient(string requestedUri, string allowedUri)
         {
             var decision = RedirectUriMatcher.Decide(requestedUri, [allowedUri], strict: true);

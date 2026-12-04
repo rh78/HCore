@@ -9,8 +9,8 @@ namespace HCore.Identity.Controllers
 {
     /// <summary>
     /// Dynamic client registration (RFC 7591), which MCP clients such as Claude use to obtain a client ID per connection.
+    /// Not an [ApiController]: an unreadable body must get the RFC 7591 error, not the automatic problem details.
     /// </summary>
-    [ApiController]
     public class ClientRegistrationController : Controller
     {
         private readonly IDynamicClientRegistrationProvider _dynamicClientRegistrationProvider;
@@ -29,6 +29,11 @@ namespace HCore.Identity.Controllers
             if (!await _dynamicClientRegistrationProvider.IsAvailableAsync(cancellationToken).ConfigureAwait(false))
             {
                 return NotFound();
+            }
+
+            if (request == null || !ModelState.IsValid)
+            {
+                return BadRequest(new ClientRegistrationErrorModel(ClientRegistrationErrorModel.InvalidClientMetadata, "The request body must be a JSON object with the client metadata"));
             }
 
             var result = await _dynamicClientRegistrationProvider.RegisterAsync(request, cancellationToken).ConfigureAwait(false);

@@ -40,7 +40,7 @@ namespace HCore.Identity.Database.SqlServer
                 .IsUnique();
 
             modelBuilder.Entity<RedirectUriCheckModel>()
-                .HasIndex(entity => new { entity.ClientId, entity.Outcome });
+                .HasIndex(entity => new { entity.ClientId, entity.Id });
 
             modelBuilder.UseOpenIddict();
         }

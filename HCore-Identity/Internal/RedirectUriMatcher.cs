@@ -71,13 +71,16 @@ namespace HCore.Identity.Internal
             var requestedUri = uri.GetLeftPart(UriPartial.Path);
             var hasUserInfo = !string.IsNullOrEmpty(uri.UserInfo);
 
+            // an exact match is a match of the whole URI, so a query or a fragment rules it out
+            var mayMatchExactly = string.IsNullOrEmpty(uri.Query) && string.IsNullOrEmpty(uri.Fragment);
+
             return allowedUris
-                .Select(allowedUri => MatchOne(requestedUri, allowedUri, hasUserInfo))
+                .Select(allowedUri => MatchOne(requestedUri, allowedUri, hasUserInfo, mayMatchExactly))
                 .DefaultIfEmpty(RedirectUriMatch.None)
                 .Max();
         }
 
-        private static RedirectUriMatch MatchOne(string requestedUri, string allowedUri, bool hasUserInfo)
+        private static RedirectUriMatch MatchOne(string requestedUri, string allowedUri, bool hasUserInfo, bool mayMatchExactly)
         {
             if (string.IsNullOrEmpty(allowedUri))
             {
@@ -100,7 +103,8 @@ namespace HCore.Identity.Internal
             // a stored URI without a path stands for its root path
             var exactPattern = pattern + (HasPath(allowedUri) ? "$" : "/?$");
 
-            return IsMatch(requestedUri, exactPattern) ? RedirectUriMatch.Exact : RedirectUriMatch.Boundary;
+            // Uri has already lowercased scheme and host, so only the path case can differ here
+            return mayMatchExactly && Regex.IsMatch(requestedUri, exactPattern) ? RedirectUriMatch.Exact : RedirectUriMatch.Boundary;
         }
 
         private static string ToPattern(string allowedUri)

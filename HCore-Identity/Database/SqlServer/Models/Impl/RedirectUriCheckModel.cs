@@ -5,7 +5,8 @@ namespace HCore.Identity.Database.SqlServer.Models.Impl
 {
     /// <summary>
     /// A redirect URI check that the previous prefix matching would have decided differently, or that a strict exact
-    /// match would refuse. Collected to find out whether every client can move to exact matching.
+    /// match would refuse. Collected to find out whether every client can move to exact matching; only the latest
+    /// checks of each client are kept.
     /// </summary>
     public class RedirectUriCheckModel
     {

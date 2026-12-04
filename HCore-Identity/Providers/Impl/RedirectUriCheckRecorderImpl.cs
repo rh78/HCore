@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using HCore.Identity.Database.SqlServer;
@@ -10,6 +11,9 @@ namespace HCore.Identity.Providers.Impl
 {
     internal class RedirectUriCheckRecorderImpl : IRedirectUriCheckRecorder
     {
+        // anyone can trigger a check, so only the latest checks of a client are kept and the table stays small
+        private const int MaxChecksPerClient = 10;
+
         private readonly SqlServerIdentityDbContext _identityDbContext;
         private readonly ILogger<RedirectUriCheckRecorderImpl> _logger;
 
@@ -35,6 +39,8 @@ namespace HCore.Identity.Providers.Impl
             try
             {
                 await _identityDbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+                await DeleteOlderChecksAsync(redirectUriCheck.ClientId, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception exception)
             {
@@ -45,6 +51,27 @@ namespace HCore.Identity.Providers.Impl
                 // the context is shared with the OpenIddict stores, so the record must not stay tracked
                 entry.State = EntityState.Detached;
             }
+        }
+
+        private async Task DeleteOlderChecksAsync(string clientId, CancellationToken cancellationToken)
+        {
+            var oldestKeptId = await _identityDbContext.RedirectUriChecks
+                .Where(check => check.ClientId == clientId)
+                .OrderByDescending(check => check.Id)
+                .Select(check => check.Id)
+                .Skip(MaxChecksPerClient - 1)
+                .FirstOrDefaultAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            if (oldestKeptId == 0)
+            {
+                return;
+            }
+
+            await _identityDbContext.RedirectUriChecks
+                .Where(check => check.ClientId == clientId && check.Id < oldestKeptId)
+                .ExecuteDeleteAsync(cancellationToken)
+                .ConfigureAwait(false);
         }
 
         private static string Truncate(string value, int maxLength)

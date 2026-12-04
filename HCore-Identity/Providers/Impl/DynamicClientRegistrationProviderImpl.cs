@@ -5,9 +5,11 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using HCore.Identity.Internal;
 using HCore.Identity.Models;
 using Microsoft.Extensions.Logging;
 using OpenIddict.Abstractions;
+using OpenIddict.EntityFrameworkCore.Models;
 using static OpenIddict.Abstractions.OpenIddictConstants;
 
 namespace HCore.Identity.Providers.Impl
@@ -57,9 +59,11 @@ namespace HCore.Identity.Providers.Impl
             var templateApplication = await FindTemplateApplicationAsync(cancellationToken).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("Dynamic client registration is not available without the MCP client");
 
+            var templateRedirectUris = await _applicationManager.GetRedirectUrisAsync(templateApplication, cancellationToken).ConfigureAwait(false);
+
             foreach (var redirectUri in request.RedirectUris)
             {
-                if (!await IsAllowedRedirectUriAsync(templateApplication, redirectUri, cancellationToken).ConfigureAwait(false))
+                if (!IsAllowedRedirectUri(templateRedirectUris, redirectUri))
                 {
                     return ClientRegistrationResult.Refused(ClientRegistrationErrorModel.InvalidRedirectUri, $"The redirect URI {redirectUri} is not allowed");
                 }
@@ -110,6 +114,23 @@ namespace HCore.Identity.Providers.Impl
                 return;
             }
 
+            // this runs on every token request, so a failure here must never cost the client its token
+            try
+            {
+                await WriteLastUsedAtAsync(clientId, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OpenIddictExceptions.ConcurrencyException)
+            {
+                // a parallel token request of the same client has just written the timestamp
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(exception, "Could not record the last use of the dynamic client {ClientId}", clientId);
+            }
+        }
+
+        private async Task WriteLastUsedAtAsync(string clientId, CancellationToken cancellationToken)
+        {
             var application = await _applicationManager.FindByClientIdAsync(clientId, cancellationToken).ConfigureAwait(false);
 
             if (application == null)
@@ -134,14 +155,7 @@ namespace HCore.Identity.Providers.Impl
 
             descriptor.Properties[LastUsedAtProperty] = JsonSerializer.SerializeToElement(now);
 
-            try
-            {
-                await _applicationManager.UpdateAsync(application, descriptor, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OpenIddictExceptions.ConcurrencyException)
-            {
-                // a parallel token request of the same client has just written the timestamp
-            }
+            await _applicationManager.UpdateAsync(application, descriptor, cancellationToken).ConfigureAwait(false);
         }
 
         private Task<object> FindTemplateApplicationAsync(CancellationToken cancellationToken)
@@ -150,16 +164,17 @@ namespace HCore.Identity.Providers.Impl
         }
 
         /// <summary>
-        /// A URI the MCP client of the host accepts, matched the same way as at sign-in (wildcards, any loopback port).
+        /// A URI the MCP client of the host accepts, matched the same way as at sign-in. The matcher is called directly,
+        /// so refused registrations do not end up in the redirect URI checks of the MCP client.
         /// </summary>
-        private async Task<bool> IsAllowedRedirectUriAsync(object templateApplication, string redirectUri, CancellationToken cancellationToken)
+        private static bool IsAllowedRedirectUri(ImmutableArray<string> templateRedirectUris, string redirectUri)
         {
             if (!Uri.TryCreate(redirectUri, UriKind.Absolute, out _))
             {
                 return false;
             }
 
-            return await _applicationManager.ValidateRedirectUriAsync(templateApplication, redirectUri, cancellationToken).ConfigureAwait(false);
+            return RedirectUriMatcher.Decide(redirectUri, templateRedirectUris, strict: true).Accepted;
         }
 
         private async Task<OpenIddictApplicationDescriptor> CreateDescriptorAsync(object templateApplication, string clientName, DateTimeOffset now, CancellationToken cancellationToken)
@@ -186,8 +201,15 @@ namespace HCore.Identity.Providers.Impl
         {
             var unusedApplications = new List<object>();
 
-            // collected first, because deleting while the applications are read would interfere with the open query
-            await foreach (var application in _applicationManager.ListAsync(count: null, offset: null, cancellationToken).ConfigureAwait(false))
+            // only the dynamic clients are read, and they are collected first, because deleting while they are read would
+            // interfere with the open query
+            var dynamicApplications = _applicationManager.ListAsync(
+                applications => applications
+                    .OfType<OpenIddictEntityFrameworkCoreApplication>()
+                    .Where(application => application.ClientId.StartsWith(ClientIdPrefix)),
+                cancellationToken);
+
+            await foreach (var application in dynamicApplications.ConfigureAwait(false))
             {
                 if (await IsUnusedDynamicClientAsync(application, now, cancellationToken).ConfigureAwait(false))
                 {

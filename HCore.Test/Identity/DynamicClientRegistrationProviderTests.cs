@@ -12,6 +12,7 @@ using HCore.Identity.Providers.Impl;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using OpenIddict.Abstractions;
+using OpenIddict.EntityFrameworkCore.Models;
 using Xunit;
 using static OpenIddict.Abstractions.OpenIddictConstants;
 
@@ -25,7 +26,9 @@ namespace HCore.Test.Identity
         private const string ForeignRedirectUri = "https://attacker.example.com/callback";
         private const string FullScopePermission = "scp:smintio.full";
 
-        private readonly object _templateApplication = new();
+        private static readonly ImmutableArray<string> TemplateRedirectUris = [ClaudeCallbackUri, LoopbackPattern];
+
+        private readonly object _templateApplication;
         private readonly Dictionary<object, string> _clientIds = new();
         private readonly Dictionary<object, ImmutableDictionary<string, JsonElement>> _properties = new();
         private readonly List<object> _applications = new();
@@ -39,19 +42,21 @@ namespace HCore.Test.Identity
 
         public DynamicClientRegistrationProviderTests()
         {
-            AddApplication(_templateApplication, IdentityCoreConstants.McpClientId, lastUsedAt: null);
+            _templateApplication = AddApplication(IdentityCoreConstants.McpClientId, lastUsedAt: null);
 
             _applicationManager
                 .Setup(manager => manager.FindByClientIdAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .Returns((string clientId, CancellationToken _) => new ValueTask<object>(_clientIds.FirstOrDefault(entry => entry.Value == clientId).Key));
 
             _applicationManager
-                .Setup(manager => manager.ValidateRedirectUriAsync(_templateApplication, It.IsAny<string>(), It.IsAny<CancellationToken>()))
-                .Returns((object _, string redirectUri, CancellationToken _) => new ValueTask<bool>(redirectUri != ForeignRedirectUri));
+                .Setup(manager => manager.GetRedirectUrisAsync(_templateApplication, It.IsAny<CancellationToken>()))
+                .Returns(new ValueTask<ImmutableArray<string>>(TemplateRedirectUris));
 
+            // runs the query of the provider on the applications in memory, so its filter is tested as well
             _applicationManager
-                .Setup(manager => manager.ListAsync(It.IsAny<int?>(), It.IsAny<int?>(), It.IsAny<CancellationToken>()))
-                .Returns(() => ToAsyncEnumerable(_applications.ToList()));
+                .Setup(manager => manager.ListAsync(It.IsAny<Func<IQueryable<object>, IQueryable<OpenIddictEntityFrameworkCoreApplication>>>(), It.IsAny<CancellationToken>()))
+                .Returns((Func<IQueryable<object>, IQueryable<OpenIddictEntityFrameworkCoreApplication>> query, CancellationToken _) =>
+                    ToAsyncEnumerable(query(_applications.AsQueryable()).ToList()));
 
             _applicationManager
                 .Setup(manager => manager.GetClientIdAsync(It.IsAny<object>(), It.IsAny<CancellationToken>()))
@@ -145,10 +150,10 @@ namespace HCore.Test.Identity
         [Fact]
         public async Task RegisterAsync_ShouldDelete_OnlyDynamicClientsUnusedFor30Days()
         {
-            var staleClient = AddApplication(new object(), "dcr-stale", DateTimeOffset.UtcNow.AddDays(-31));
-            AddApplication(new object(), "dcr-recent", DateTimeOffset.UtcNow.AddDays(-29));
-            AddApplication(new object(), "dcr-without-timestamp", lastUsedAt: null);
-            AddApplication(new object(), "other-client", DateTimeOffset.UtcNow.AddDays(-365));
+            var staleClient = AddApplication("dcr-stale", DateTimeOffset.UtcNow.AddDays(-31));
+            AddApplication("dcr-recent", DateTimeOffset.UtcNow.AddDays(-29));
+            AddApplication("dcr-without-timestamp", lastUsedAt: null);
+            AddApplication("other-client", DateTimeOffset.UtcNow.AddDays(-365));
 
             await _provider.RegisterAsync(CreateRequest(ClaudeCallbackUri));
 
@@ -166,7 +171,7 @@ namespace HCore.Test.Identity
         [Fact]
         public async Task MarkUsedAsync_ShouldNotWrite_WithinADayOfTheLastWrite()
         {
-            AddApplication(new object(), "dcr-recent", DateTimeOffset.UtcNow.AddHours(-1));
+            AddApplication("dcr-recent", DateTimeOffset.UtcNow.AddHours(-1));
 
             await _provider.MarkUsedAsync("dcr-recent");
 
@@ -176,13 +181,27 @@ namespace HCore.Test.Identity
         [Fact]
         public async Task MarkUsedAsync_ShouldWrite_TheTimestampAfterADay()
         {
-            AddApplication(new object(), "dcr-old", DateTimeOffset.UtcNow.AddDays(-2));
+            AddApplication("dcr-old", DateTimeOffset.UtcNow.AddDays(-2));
 
             await _provider.MarkUsedAsync("dcr-old");
 
             var descriptor = _updatedDescriptors.Should().ContainSingle().Subject;
 
             descriptor.Properties[LastUsedAtProperty].GetDateTimeOffset().Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1));
+        }
+
+        [Fact]
+        public async Task MarkUsedAsync_ShouldNotThrow_WhenTheTimestampCannotBeWritten()
+        {
+            AddApplication("dcr-old", DateTimeOffset.UtcNow.AddDays(-2));
+
+            _applicationManager
+                .Setup(manager => manager.UpdateAsync(It.IsAny<object>(), It.IsAny<OpenIddictApplicationDescriptor>(), It.IsAny<CancellationToken>()))
+                .Returns(ValueTask.FromException(new InvalidOperationException("The database is not reachable")));
+
+            var markUsed = () => _provider.MarkUsedAsync("dcr-old");
+
+            await markUsed.Should().NotThrowAsync();
         }
 
         private static ClientRegistrationRequestModel CreateRequest(params string[] redirectUris)
@@ -194,8 +213,10 @@ namespace HCore.Test.Identity
             };
         }
 
-        private object AddApplication(object application, string clientId, DateTimeOffset? lastUsedAt)
+        private object AddApplication(string clientId, DateTimeOffset? lastUsedAt)
         {
+            var application = new OpenIddictEntityFrameworkCoreApplication { ClientId = clientId };
+
             var properties = ImmutableDictionary<string, JsonElement>.Empty;
 
             if (lastUsedAt != null)
@@ -226,7 +247,7 @@ namespace HCore.Test.Identity
             }
         }
 
-        private static async IAsyncEnumerable<object> ToAsyncEnumerable(IEnumerable<object> items)
+        private static async IAsyncEnumerable<T> ToAsyncEnumerable<T>(IEnumerable<T> items)
         {
             await Task.Yield();
 
