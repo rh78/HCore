@@ -36,6 +36,7 @@
             "http://127.0.0.1:33418",
 
             "https://app.usepylon.com/api/integrations/custom-mcp/oauth/callback",
+            "https://callback.eu.usepylon.com/mcp/oauth-callback",
 
             "http://localhost:0/",
             "http://127.0.0.1:0/",
