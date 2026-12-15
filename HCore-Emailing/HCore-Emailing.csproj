@@ -8,8 +8,8 @@
 
   <ItemGroup>
     <PackageReference Include="MailKit" Version="4.16.0" />
-    <PackageReference Include="Microsoft.AspNetCore.Identity.UI" Version="10.0.14" />
-    <PackageReference Include="Microsoft.Extensions.Identity.Core" Version="10.0.14" />
+    <PackageReference Include="Microsoft.AspNetCore.Identity.UI" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Extensions.Identity.Core" Version="10.0.16" />
     <PackageReference Include="MimeKit" Version="4.16.0" />
     <PackageReference Include="Sendgrid" Version="9.29.1" />
 	<PackageReference Include="Microsoft.VisualStudio.Threading.Analyzers" Version="17.14.15">
